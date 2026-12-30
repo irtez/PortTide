@@ -1175,6 +1175,11 @@ dialog.diagnostics-drawer {
   font-variant-numeric: tabular-nums;
   min-width: 116px;
 }
+.latency-cell .no-response {
+  font-size: 16px;
+  line-height: 1;
+  vertical-align: middle;
+}
 .latency-cell.fast { color: var(--accent); }
 .latency-cell.medium { color: #f1cc83; }
 .latency-cell.slow, .latency-cell.failed { color: var(--error); }

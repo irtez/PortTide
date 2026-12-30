@@ -290,8 +290,16 @@ function displayDelay(cell, delay) {
     return;
   }
   cell.classList.add("failed");
-  cell.textContent = delay.status === "error" ? "Ошибка" : "Нет ответа";
-  cell.title = (delay.status === "error" ? "Не удалось запустить проверку" : "Нет ответа HTTPS 204") + " · " + date(delay.at);
+  if (delay.status === "error") {
+    cell.textContent = "Ошибка";
+    cell.title = "Не удалось запустить проверку · " + date(delay.at);
+    return;
+  }
+  const cross = text("span", "❌", "no-response");
+  cross.setAttribute("role", "img");
+  cross.setAttribute("aria-label", "Нет ответа");
+  cell.replaceChildren(cross);
+  cell.title = "Нет ответа · " + date(delay.at);
 }
 function matchingProfiles() {
   const query = $("search").value.toLocaleLowerCase(),
