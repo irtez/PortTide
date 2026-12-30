@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const Version = "0.1.0-alpha.3"
+const Version = "0.1.0-alpha.4"
 const MaxSubscriptionBytes int64 = 4 << 20
 
 type ProxySettings struct {
@@ -72,6 +72,7 @@ type Profile struct {
 	Config    json.RawMessage `json:"config,omitempty"`
 }
 type Catalog struct {
+	Previous    *Profile          `json:"previous,omitempty"`
 	Profiles    []Profile         `json:"profiles"`
 	UpdatedAt   time.Time         `json:"updatedAt"`
 	LastAttempt time.Time         `json:"lastAttempt"`
@@ -150,6 +151,19 @@ func OpenStore(dir string) (*Store, error) {
 	if s.Catalogs == nil {
 		s.Catalogs = map[string]Catalog{}
 	}
+	// Compatibility is determined by the current compiler, even when offline.
+	for id, c := range s.Catalogs {
+		for i := range c.Profiles {
+			c.Profiles[i].checkSupport()
+		}
+		if p := c.Previous; p != nil {
+			p.checkSupport()
+			if !p.Supported || p.ID != s.Settings.Selected || p.SourceID != id || id != s.Settings.SelectedSource || !seen[id] {
+				c.Previous = nil
+				s.Catalogs[id] = c
+			}
+		}
+	}
 	if s.Settings.SelectedSource == "" {
 		if p, ok := s.Profile(s.Settings.Selected); ok {
 			s.Settings.SelectedSource = p.SourceID
@@ -197,11 +211,35 @@ func (s *Store) SaveCatalogs() error {
 }
 func (s *Store) Profile(id string) (Profile, bool) {
 	for _, c := range s.Catalogs {
-		for _, p := range c.Profiles {
-			if p.ID == id {
-				return p, true
-			}
+		if p, ok := c.lookup(id); ok {
+			return p, true
 		}
 	}
 	return Profile{}, false
+}
+
+func (c Catalog) lookup(id string) (Profile, bool) {
+	for _, p := range c.Profiles {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return Profile{}, false
+}
+
+// Only connection lifecycle operations may use a saved copy. Diagnostics and
+// explicit choices always refer to the subscription as it is now.
+func (s *Store) previousProfile() *Profile {
+	p := s.Catalogs[s.Settings.SelectedSource].Previous
+	if p != nil && p.ID == s.Settings.Selected && p.SourceID == s.Settings.SelectedSource && p.Supported {
+		return p
+	}
+	return nil
+}
+
+func (s *Store) connectionProfile(id string) (Profile, bool) {
+	if p := s.previousProfile(); p != nil && p.ID == id {
+		return *p, true
+	}
+	return s.Profile(id)
 }

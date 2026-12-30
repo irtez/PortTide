@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -44,6 +45,7 @@ type Server struct {
 	jobCancel   context.CancelFunc
 	jobs        sync.WaitGroup
 	results     map[string]TestResult
+	quick       map[string]QuickResult
 	notice      string
 	update      UpdateState
 	openPanel   func(string) error
@@ -52,7 +54,7 @@ type Server struct {
 
 func newServer(ctx context.Context, store *Store, host string) *Server {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Server{store: store, runtime: &Runtime{root: store.Dir}, token: token(), host: host, ctx: ctx, cancel: cancel, results: map[string]TestResult{}}
+	return &Server{store: store, runtime: &Runtime{root: store.Dir}, token: token(), host: host, ctx: ctx, cancel: cancel, results: map[string]TestResult{}, quick: map[string]QuickResult{}}
 }
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
@@ -69,6 +71,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/updates/install", s.installUpdate)
 	mux.HandleFunc("POST /api/settings", s.settings)
 	mux.HandleFunc("POST /api/tests", s.test)
+	mux.HandleFunc("POST /api/tests/quick", s.quickTest)
 	mux.HandleFunc("POST /api/tests/cancel", s.cancelTest)
 	mux.HandleFunc("POST /api/shutdown", func(w http.ResponseWriter, r *http.Request) { send(w, 200, map[string]bool{"ok": true}); s.cancel() })
 	assets, _ := fs.Sub(webFiles, "web")
@@ -147,13 +150,21 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 			profiles = append(profiles, p)
 		}
 	}
+	var previous *Profile
+	if running {
+		if p := s.store.previousProfile(); p != nil && p.ID == active {
+			copy := *p
+			copy.Config = nil
+			previous = &copy
+		}
+	}
 	notice := s.notice
 	if !running && active != "" && notice == "" {
 		notice = "Ядро остановилось. Выберите профиль для повторного запуска."
 	}
 	core := resolveCore(s.store.Settings.CorePath)
 	_, ce := os.Stat(core)
-	send(w, 200, map[string]any{"version": Version, "instanceId": s.token[:12], "running": running, "active": active, "selected": s.store.Settings.Selected, "proxy": s.store.Settings.Proxy, "corePath": s.store.Settings.CorePath, "coreResolved": core, "coreAvailable": ce == nil, "refreshMinutes": s.store.Settings.RefreshMinutes, "desktop": s.store.Settings.Desktop, "desktopSupported": desktopSupported(), "updates": s.update, "sources": sources, "profiles": profiles, "job": s.job, "results": s.results, "notice": notice})
+	send(w, 200, map[string]any{"version": Version, "instanceId": s.token[:12], "running": running, "active": active, "previous": previous, "selected": s.store.Settings.Selected, "proxy": s.store.Settings.Proxy, "corePath": s.store.Settings.CorePath, "coreResolved": core, "coreAvailable": ce == nil, "refreshMinutes": s.store.Settings.RefreshMinutes, "desktop": s.store.Settings.Desktop, "desktopSupported": desktopSupported(), "updates": s.update, "sources": sources, "profiles": profiles, "job": s.job, "results": s.results, "quick": s.quick, "notice": notice})
 }
 func (s *Server) sourceIndex(id string) int {
 	for i, v := range s.store.Settings.Sources {
@@ -163,24 +174,44 @@ func (s *Server) sourceIndex(id string) int {
 	}
 	return -1
 }
+
+// cache.json is indented on disk, whereas downloaded JSON may be compact.
+func sameConfig(a, b Profile) bool {
+	if bytes.Equal(a.Config, b.Config) {
+		return true
+	}
+	var x, y bytes.Buffer
+	return json.Compact(&x, a.Config) == nil && json.Compact(&y, b.Config) == nil && bytes.Equal(x.Bytes(), y.Bytes())
+}
+
 func (s *Server) acceptCatalog(ctx context.Context, src Source, catalog Catalog) error {
 	running, active := s.runtime.Status()
 	oldCatalog, existed := s.store.Catalogs[src.ID]
-	oldProfile, oldFound := s.store.Profile(active)
-	if running && oldFound && oldProfile.SourceID == src.ID {
-		var replacement *Profile
-		for i := range catalog.Profiles {
-			if catalog.Profiles[i].ID == active {
-				replacement = &catalog.Profiles[i]
-				break
-			}
-		}
-		if replacement == nil || !replacement.Supported {
-			return errors.New("active profile is missing or unsupported in the update; stop it before accepting this subscription")
-		}
-		if string(replacement.Config) != string(oldProfile.Config) {
-			if e := s.runtime.Apply(ctx, resolveCore(s.store.Settings.CorePath), *replacement, s.store.Settings.Proxy); e != nil {
-				return e
+	settings := s.store.Settings
+	old, found := s.store.connectionProfile(settings.Selected)
+	changedRuntime := false
+	// Keep a working snapshot separate from the provider's current list. This
+	// makes another refresh safe even if the selected ID has disappeared.
+	if found && old.Supported && old.SourceID == src.ID {
+		replacement, ok := catalog.lookup(old.ID)
+		switch {
+		case !ok || !replacement.Supported:
+			catalog.Previous = &old
+		case sameConfig(old, replacement):
+			// The provider restored the original. Leave live connections intact.
+		case !running || active != old.ID:
+			// On next launch try the new profile first, retaining a rollback.
+			catalog.Previous = &old
+		default:
+			if err := s.runtime.Apply(ctx, resolveCore(settings.CorePath), replacement, settings.Proxy); err != nil {
+				// Apply leaves the old process alone on validation errors and
+				// attempts rollback on startup errors.
+				catalog.Previous = &old
+				if live, _ := s.runtime.Status(); !live {
+					s.notice = "Подписка обновлена. Не удалось восстановить прокси. Запустите его повторно."
+				}
+			} else {
+				changedRuntime = true
 			}
 		}
 	}
@@ -191,11 +222,15 @@ func (s *Server) acceptCatalog(ctx context.Context, src Source, catalog Catalog)
 		} else {
 			delete(s.store.Catalogs, src.ID)
 		}
-		if running && oldFound && oldProfile.SourceID == src.ID {
-			_ = s.runtime.Apply(context.Background(), resolveCore(s.store.Settings.CorePath), oldProfile, s.store.Settings.Proxy)
+		if changedRuntime {
+			if err := s.runtime.Apply(context.Background(), resolveCore(settings.CorePath), old, settings.Proxy); err != nil {
+				s.runtime.Stop()
+				s.notice = "Не удалось восстановить прокси после ошибки записи. Запустите его повторно."
+			}
 		}
 		return errors.New("could not save subscription cache")
 	}
+	s.invalidateResults(oldCatalog, catalog)
 	return nil
 }
 func (s *Server) saveSource(w http.ResponseWriter, r *http.Request) {
@@ -320,7 +355,7 @@ func (s *Server) deleteSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	running, active := s.runtime.Status()
-	p, _ := s.store.Profile(active)
+	p, _ := s.store.connectionProfile(active)
 	if running && p.SourceID == id {
 		fail(w, 409, errors.New("stop the active profile before deleting its subscription"))
 		return
@@ -333,6 +368,7 @@ func (s *Server) deleteSource(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, errors.New("could not save settings"))
 		return
 	}
+	s.invalidateResults(s.store.Catalogs[id], Catalog{})
 	delete(s.store.Catalogs, id)
 	if e := s.store.SaveCatalogs(); e != nil {
 		fail(w, 500, errors.New("source removed; old private cache could not be cleaned"))
@@ -356,7 +392,7 @@ func (s *Server) selectProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	old := s.store.Settings
 	wasRunning, active := s.runtime.Status()
-	previous, hasPrevious := s.store.Profile(active)
+	previous, hasPrevious := s.store.connectionProfile(active)
 	if e := s.runtime.Apply(r.Context(), resolveCore(old.CorePath), p, old.Proxy); e != nil {
 		fail(w, 400, e)
 		return
@@ -374,6 +410,7 @@ func (s *Server) selectProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notice = ""
+	s.clearPrevious()
 	send(w, 200, map[string]bool{"ok": true})
 }
 func (s *Server) stop(w http.ResponseWriter, r *http.Request) {
@@ -408,7 +445,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	old := s.store.Settings
 	running, active := s.runtime.Status()
-	p, ok := s.store.Profile(active)
+	p, ok := s.store.connectionProfile(active)
 	if running && ok {
 		if e := s.runtime.Apply(r.Context(), resolveCore(in.CorePath), p, in.Proxy); e != nil {
 			fail(w, 400, e)
@@ -464,7 +501,9 @@ func (s *Server) test(w http.ResponseWriter, r *http.Request) {
 		defer s.mu.Unlock()
 		s.job.Running = false
 		s.job.Result = &result
-		s.results[p.ID+":"+in.Kind] = result
+		if s.currentProfile(p) {
+			s.results[p.ID+":"+in.Kind] = result
+		}
 		s.jobCancel = nil
 	}()
 	send(w, 202, s.job)

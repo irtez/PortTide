@@ -156,7 +156,7 @@ func startDesktop(s *Server) (func(), error) {
 					running, active = s.runtime.Status()
 					status = "Прокси остановлен"
 					if running {
-						if p, ok := s.store.Profile(active); ok {
+						if p, ok := s.store.connectionProfile(active); ok {
 							status = "Прокси запущен: " + p.Name
 						}
 					}

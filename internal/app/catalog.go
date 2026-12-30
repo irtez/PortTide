@@ -100,14 +100,18 @@ func ParseProfiles(sourceID string, body []byte) ([]Profile, error) {
 			p.ID = digest(identity + fmt.Sprint(i))
 		}
 		unique[p.ID] = true
-		_, e := CompileProfile(*p, ProxySettings{Mode: "mixed", SOCKSPort: 17890})
-		p.Supported = e == nil
-		if e != nil {
-			p.Reason = e.Error()
-		}
+		p.checkSupport()
 	}
 	return profiles, nil
 }
+func (p *Profile) checkSupport() {
+	_, err := CompileProfile(*p, ProxySettings{Mode: "mixed", SOCKSPort: 17890})
+	p.Supported, p.Reason = err == nil, ""
+	if err != nil {
+		p.Reason = err.Error()
+	}
+}
+
 func sourceURL(raw string) (*url.URL, error) {
 	u, e := url.Parse(raw)
 	if e != nil || u.Hostname() == "" || u.Scheme != "https" || u.User != nil || u.Fragment != "" {

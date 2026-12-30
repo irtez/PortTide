@@ -86,7 +86,7 @@ func latency(ctx context.Context, c *http.Client) []Measurement {
 	return latencyWithProgress(ctx, c, nil)
 }
 func latencyWithProgress(ctx context.Context, c *http.Client, report progressReporter) []Measurement {
-	target := "https://www.gstatic.com/generate_204"
+	target := latencyURL
 	reportStage(report, "latency-warmup", 0, 0, 0)
 	warm, finish := context.WithTimeout(ctx, 5*time.Second)
 	_, _ = request(warm, c, target)
@@ -223,6 +223,16 @@ func geography(ctx context.Context, c *http.Client) []Measurement {
 	}
 	return result
 }
+func probeConfig(p Profile) (ProxySettings, []byte, error) {
+	port, err := freePort()
+	if err != nil {
+		return ProxySettings{}, nil, errors.New("cannot allocate a test port")
+	}
+	proxy := ProxySettings{Mode: "mixed", SOCKSPort: port, Auth: true, Username: "probe", Password: token()}
+	cfg, err := CompileProfile(p, proxy)
+	return proxy, cfg, err
+}
+
 func runDiagnostic(ctx context.Context, core, root string, p Profile, kind string) TestResult {
 	return runDiagnosticWithProgress(ctx, core, root, p, kind, nil)
 }
@@ -238,13 +248,7 @@ func runDiagnosticWithProgress(ctx context.Context, core, root string, p Profile
 		result.Error = "unknown diagnostic"
 		return
 	}
-	port, e := freePort()
-	if e != nil {
-		result.Error = "cannot allocate a test port"
-		return
-	}
-	proxy := ProxySettings{Mode: "mixed", SOCKSPort: port, Auth: true, Username: "probe", Password: token()}
-	cfg, e := CompileProfile(p, proxy)
+	proxy, cfg, e := probeConfig(p)
 	if e != nil {
 		result.Error = e.Error()
 		return
@@ -253,7 +257,7 @@ func runDiagnosticWithProgress(ctx context.Context, core, root string, p Profile
 		result.Error = e.Error()
 		return
 	}
-	proc, e := startCore(ctx, core, cfg, root, port)
+	proc, e := startCore(ctx, core, cfg, root, proxy.SOCKSPort)
 	if e != nil {
 		result.Error = e.Error()
 		return

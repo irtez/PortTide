@@ -1135,3 +1135,52 @@ dialog.diagnostics-drawer {
 .app-updates { border-top: 1px solid var(--border, #263c49); margin-top: 22px; padding-top: 12px; }
 .update-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 #app-settings-dialog { max-height: 90vh; overflow: auto; }
+
+.catalog-panel > .panel-heading {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+.quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.quick-actions .checkbox {
+  margin: 0;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#quick-test {
+  color: var(--accent);
+  white-space: nowrap;
+}
+#quick-progress {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+#latency-sort {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+}
+#latency-sort:hover, th:not([aria-sort="none"]) > #latency-sort {
+  color: var(--accent);
+}
+.latency-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  min-width: 116px;
+}
+.latency-cell.fast { color: var(--accent); }
+.latency-cell.medium { color: #f1cc83; }
+.latency-cell.slow, .latency-cell.failed { color: var(--error); }
+.catalog-panel .filters { flex-wrap: wrap; }
+.catalog-panel .search { min-width: 175px; }
+@media (max-width: 650px) {
+  .catalog-panel .filters { flex-basis: 100%; }
+  .quick-actions { gap: 10px; }
+}

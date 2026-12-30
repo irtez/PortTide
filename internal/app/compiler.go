@@ -46,6 +46,24 @@ func CompileProfile(p Profile, proxy ProxySettings) ([]byte, error) {
 		p, ok := tags[tag]
 		return ok && p != "freedom" && p != "blackhole" && p != "dns"
 	}
+	// Validate selectors against the final tag set, including bootstrap DNS.
+	// Only internal tagged DNS may use the provider's direct bootstrap rules.
+	directTag := ""
+	for _, o := range outbounds {
+		v := obj(o)
+		if str(v["protocol"]) == "freedom" {
+			directTag = str(v["tag"])
+			break
+		}
+	}
+	if directTag == "" {
+		directTag = "porttide-dns-direct"
+		if tags[directTag] != "" {
+			return nil, errors.New("reserved outbound tag collision")
+		}
+		tags[directTag] = "freedom"
+		outbounds = append(outbounds, map[string]any{"tag": directTag, "protocol": "freedom"})
+	}
 	routing := obj(m["routing"])
 	balancers := list(routing["balancers"])
 	knownBalancers := map[string]bool{}
@@ -60,26 +78,28 @@ func CompileProfile(p Profile, proxy ProxySettings) ([]byte, error) {
 		if len(selectors) == 0 {
 			return nil, errors.New("balancer has no selectors")
 		}
+		// Prefixes form a union. Providers may leave reserve pools empty.
+		matched := false
 		for _, sel := range selectors {
 			prefix := str(sel)
-			matched := 0
 			if prefix == "" {
 				return nil, errors.New("empty balancer selector")
 			}
 			for t := range tags {
 				if strings.HasPrefix(t, prefix) {
-					matched++
+					matched = true
 					if !isProxy(t) {
 						return nil, errors.New("balancer selector includes a direct or non-proxy outbound")
 					}
 				}
 			}
-			if matched == 0 {
-				return nil, errors.New("balancer selector does not match a proxy")
-			}
 		}
-		if fallback := str(b["fallbackTag"]); fallback != "" && !isProxy(fallback) {
-			return nil, errors.New("balancer fallback must be a proxy")
+		if !matched {
+			return nil, errors.New("balancer selector does not match a proxy")
+		}
+		// A blackhole fallback closes the connection. Never permit direct egress.
+		if fallback := str(b["fallbackTag"]); fallback != "" && !isProxy(fallback) && tags[fallback] != "blackhole" {
+			return nil, errors.New("balancer fallback must be a proxy or blackhole")
 		}
 	}
 	route := map[string]any{"type": "field", "network": "tcp,udp"}
@@ -123,22 +143,6 @@ func CompileProfile(p Profile, proxy ProxySettings) ([]byte, error) {
 			return nil, errors.New("cannot identify an unambiguous default proxy route")
 		}
 		route["outboundTag"] = first
-	}
-	// Only internal tagged DNS may use the provider's direct bootstrap rules.
-	directTag := ""
-	for _, o := range outbounds {
-		v := obj(o)
-		if str(v["protocol"]) == "freedom" {
-			directTag = str(v["tag"])
-			break
-		}
-	}
-	if directTag == "" {
-		directTag = "porttide-dns-direct"
-		if tags[directTag] != "" {
-			return nil, errors.New("reserved outbound tag collision")
-		}
-		outbounds = append(outbounds, map[string]any{"tag": directTag, "protocol": "freedom"})
 	}
 	safeRules := []any{}
 	dns := obj(m["dns"])

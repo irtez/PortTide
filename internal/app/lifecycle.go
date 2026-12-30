@@ -36,6 +36,9 @@ func (s *Store) StartupProfile() (Profile, bool) {
 	if p, ok := s.Profile(s.Settings.Selected); ok && p.Supported && exists(p.SourceID) {
 		return p, true
 	}
+	if previous := s.previousProfile(); previous != nil && exists(previous.SourceID) {
+		return *previous, true
+	}
 	first := func(id string) (Profile, bool) {
 		for _, p := range s.Catalogs[id].Profiles {
 			if p.Supported {
@@ -67,9 +70,14 @@ func (s *Server) startSelected(ctx context.Context) error {
 		return nil
 	}
 	old := s.store.Settings
+	previous := s.store.previousProfile()
+	usedPrevious := previous != nil && sameConfig(*previous, p)
 	if err := s.runtime.Apply(ctx, resolveCore(old.CorePath), p, old.Proxy); err != nil {
-		s.notice = "Не удалось запустить прокси: " + err.Error()
-		return err
+		if previous == nil || usedPrevious || s.runtime.Apply(ctx, resolveCore(old.CorePath), *previous, old.Proxy) != nil {
+			s.notice = "Не удалось запустить прокси: " + err.Error()
+			return err
+		}
+		p, usedPrevious = *previous, true
 	}
 	s.store.Settings.Selected, s.store.Settings.SelectedSource = p.ID, p.SourceID
 	if err := s.store.SaveSettings(); err != nil {
@@ -79,6 +87,9 @@ func (s *Server) startSelected(ctx context.Context) error {
 		return err
 	}
 	s.notice = ""
+	if !usedPrevious {
+		s.clearPrevious()
+	}
 	if old.Selected != "" && old.Selected != p.ID {
 		s.notice = "Прежний профиль недоступен. Выбран: " + p.Name
 	}
@@ -125,7 +136,7 @@ func (s *Server) desktopSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	running, active := s.runtime.Status()
-	p, ok := s.store.Profile(active)
+	p, ok := s.store.connectionProfile(active)
 	if running && ok && in.CorePath != old.CorePath {
 		if err := s.runtime.Apply(r.Context(), resolveCore(in.CorePath), p, old.Proxy); err != nil {
 			rollbackLogin()
@@ -169,3 +180,17 @@ func consumeResume(store *Store, fallback bool) bool {
 }
 
 func StartupError(err error, background bool) { showStartupError(err, background) }
+
+func (s *Server) clearPrevious() {
+	changed := false
+	for id, c := range s.store.Catalogs {
+		if c.Previous != nil {
+			c.Previous = nil
+			s.store.Catalogs[id] = c
+			changed = true
+		}
+	}
+	if changed && s.store.SaveCatalogs() != nil {
+		s.notice = "Не удалось удалить предыдущую версию профиля из кеша."
+	}
+}

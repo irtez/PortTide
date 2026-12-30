@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id);
 let accessToken = document.querySelector('meta[name="porttide-token"]').content;
 let state = null,
   inspected = "",
+  latencyOrder = 0,
   shuttingDown = false,
   busy = false,
   lastSignature = "",
@@ -105,7 +106,7 @@ function findProfile(id) {
 function render() {
   $("version").textContent = "v" + state.version;
   $("profile-count").textContent = state.profiles.length;
-  const active = findProfile(state.active);
+  const active = state.previous || findProfile(state.active);
   labelWithFlags(
     $("active-name"),
     state.running && active ? active.name : "Прокси выключен",
@@ -119,6 +120,14 @@ function render() {
       ? "HTTP / SOCKS5 · 127.0.0.1:" + p.socksPort
       : "SOCKS5 :" + p.socksPort + " · HTTP :" + p.httpPort;
   $("auth-label").textContent = p.auth ? "С авторизацией" : "Без авторизации";
+  show("previous-notice", Boolean(state.previous));
+  if (state.previous) {
+    const current = findProfile(state.previous.id);
+    const reason = !current ? "Профиль удалён из подписки." :
+      current.supported ? "Не удалось применить обновление профиля." :
+        "Новая версия профиля не поддерживается.";
+    $("previous-notice").textContent = reason + " Используется предыдущая версия профиля.";
+  }
   const notice =
     state.notice ||
     (!state.coreAvailable ? "Xray не найден. Укажите путь в настройках." : "");
@@ -149,7 +158,7 @@ function renderSubscriptionSummary() {
   box.replaceChildren();
   const sources = state.sources.filter((s) => !filter || s.id === filter);
   show("subscription-summary", sources.length > 0);
-  const active = findProfile(state.active || state.selected);
+  const active = state.previous || findProfile(state.active || state.selected);
   for (const [i, source] of sources.entries()) {
     const m = source.metadata || {},
       usage = subscriptionUsage(m),
@@ -258,15 +267,76 @@ function renderSources() {
     list.append(text("p", "Источники ещё не добавлены", "muted small"));
   filter.value = selected;
 }
-function renderRows() {
-  if (!state) return;
+function delayFor(p) {
+  const quick = state.quick?.[p.id];
+  const detail = state.results[p.id + ":latency"];
+  const median = detail?.measurements.find((m) => m.name === "Median" && !m.error);
+  if (quick && (quick.status === "pending" || !median || Date.parse(quick.at) >= Date.parse(detail.at)))
+    return quick;
+  if (median) return { status: "ok", ms: median.value, at: detail.at, detailed: true };
+  return null;
+}
+function displayDelay(cell, delay) {
+  if (!delay) return;
+  if (delay.status === "pending") {
+    cell.textContent = "…";
+    cell.title = "Идёт проверка";
+    return;
+  }
+  if (delay.status === "ok") {
+    cell.textContent = num(delay.ms, 0) + " мс";
+    cell.classList.add(delay.ms < 150 ? "fast" : delay.ms < 350 ? "medium" : "slow");
+    cell.title = (delay.detailed ? "Медиана HTTPS" : "Быстрая проверка HTTPS") + " · " + date(delay.at);
+    return;
+  }
+  cell.classList.add("failed");
+  cell.textContent = delay.status === "error" ? "Ошибка" : "Нет ответа";
+  cell.title = (delay.status === "error" ? "Не удалось запустить проверку" : "Нет ответа HTTPS 204") + " · " + date(delay.at);
+}
+function matchingProfiles() {
   const query = $("search").value.toLocaleLowerCase(),
     source = $("source-filter").value;
-  const profiles = state.profiles.filter(
+  return state.profiles.filter(
     (p) =>
       (!source || p.sourceId === source) &&
       p.name.toLocaleLowerCase().includes(query),
   );
+}
+function visibleProfiles() {
+  const matches = matchingProfiles();
+  if (!$("available-only").checked) return matches;
+  return matches.filter((p) => delayFor(p)?.status === "ok");
+}
+function renderRows() {
+  if (!state) return;
+  const checking = state.job.kind === "quick" && state.job.running;
+  const button = $("quick-test");
+  const available = $("available-only");
+  const hasResults = state.profiles.some((p) => delayFor(p));
+  if (!hasResults) available.checked = false;
+  show("available-filter", hasResults);
+  show("quick-test", Boolean(state.profiles.length) || checking);
+  const profiles = visibleProfiles();
+  const filtered = profiles.length !== state.profiles.length;
+  button.textContent = checking ? "Отменить" : filtered ? "Проверить найденные" : "Проверить все";
+  button.title = checking ? "Остановить проверку списка" : "Один HTTPS-запрос через каждый подходящий профиль";
+  button.disabled = !checking && (!state.coreAvailable || state.job.running ||
+    state.updates.installing || !profiles.some((p) => p.supported));
+  show("quick-progress", checking);
+  if (checking) {
+    const progress = state.job.progress;
+    $("quick-progress").textContent = "Проверено " + (progress.completed || 0) + " из " + progress.total;
+  }
+  const sort = $("latency-sort");
+  sort.parentElement.setAttribute("aria-sort", latencyOrder === 1 ? "ascending" : latencyOrder === -1 ? "descending" : "none");
+  sort.querySelector("span").textContent = latencyOrder === 1 ? "↑" : latencyOrder === -1 ? "↓" : "↕";
+  if (latencyOrder) {
+    profiles.sort((a,b) => {
+      const x = delayFor(a)?.ms, y = delayFor(b)?.ms;
+      if (x == null || y == null) return Number(x == null) - Number(y == null);
+      return latencyOrder * (x - y);
+    });
+  }
   $("filtered-count").textContent =
     profiles.length === state.profiles.length
       ? "Профилей: " + profiles.length
@@ -279,12 +349,13 @@ function renderRows() {
   for (const p of profiles) {
     const row = $("profile-template").content.firstElementChild.cloneNode(true);
     row.dataset.id = p.id;
-    row.classList.toggle("active", state.running && state.active === p.id);
+    const connected = state.running && state.active === p.id && !state.previous;
+    row.classList.toggle("active", connected);
     row.classList.toggle("selected", inspected === p.id);
     labelWithFlags(row.querySelector(".profile-name"), p.name);
     row.querySelector(".profile-meta").textContent =
       p.protocols.join(" · ") +
-      (state.running && state.active === p.id ? " · АКТИВЕН" : "");
+      (connected ? " · АКТИВЕН" : "");
     row.querySelector(".profile-reason").textContent = p.supported
       ? ""
       : p.reason;
@@ -292,15 +363,9 @@ function renderRows() {
     select.disabled =
       !p.supported ||
       !state.coreAvailable ||
-      (state.running && state.active === p.id);
-    if (state.running && state.active === p.id)
-      select.textContent = "Подключён";
-    const latency = state.results[p.id + ":latency"]?.measurements.find(
-      (m) => m.name === "Median",
-    );
-    if (latency && !latency.error)
-      row.querySelector(".latency-cell").textContent =
-        num(latency.value, 0) + " мс";
+      connected;
+    if (connected) select.textContent = "Подключён";
+    displayDelay(row.querySelector(".latency-cell"), delayFor(p));
     const geo =
       state.results[p.id + ":geo"]?.measurements.filter(
         (m) => m.kind === "observer" && !m.error,
@@ -329,6 +394,10 @@ function renderProgress() {
   if (!state) return;
   const job = state.job,
     progress = job.progress || {};
+  if (job.kind === "quick") {
+    for (const id of ["test-progress","test-progress-bar","cancel-test","open-test-job"]) show(id, false);
+    return;
+  }
   show("test-progress", job.running);
   show("test-progress-bar", job.running);
   show("cancel-test", job.running);
@@ -406,7 +475,9 @@ function renderDiagnostics() {
     else renderGeography(block, result);
     results.append(block);
   }
-  show("diagnostic-empty", !count && !state.job.running);
+  const checking = state.job.kind === "quick" && state.job.running;
+  $("diagnostic-empty").textContent = checking ? "Идёт проверка списка." : "Выберите проверку.";
+  show("diagnostic-empty", !count && (!state.job.running || checking));
 }
 function metricCard(label, value, unit, subtitle) {
   const card = text("div", "", "metric primary-metric");
@@ -608,6 +679,20 @@ for (const id of ["open-settings", "connection-details"])
 for (const b of document.querySelectorAll("[data-close]"))
   b.onclick = () => $(b.dataset.close).close();
 $("search").oninput = renderRows;
+$("available-only").onchange = renderRows;
+$("latency-sort").onclick = () => {
+  latencyOrder = latencyOrder === 0 ? 1 : latencyOrder === 1 ? -1 : 0;
+  renderRows();
+};
+$("quick-test").onclick = () => action(async () => {
+  if (state.job.kind === "quick" && state.job.running) {
+    await api("/tests/cancel", {});
+    return;
+  }
+  const ids = visibleProfiles().filter((p) => p.supported).map((p) => p.id);
+  $("available-only").checked = false;
+  await api("/tests/quick", { ids });
+});
 $("source-filter").onchange = () => {
   renderRows();
   renderSubscriptionSummary();
@@ -723,6 +808,9 @@ $("shutdown").onclick = () => {
 refresh().then(() => { if (location.hash === "#settings") appSettingsDialog(); });
 window.addEventListener("hashchange", () => { if (location.hash === "#settings") appSettingsDialog(); });
 setInterval(refresh, 2000);
+setInterval(() => {
+  if (state?.job.kind === "quick" && state.job.running) refresh();
+}, 350);
 setInterval(renderProgress, 1000);
 $("open-test-job").onclick = () => {
   if (state?.job?.profileId) inspect(state.job.profileId);

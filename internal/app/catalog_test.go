@@ -87,3 +87,55 @@ func TestProxySettingsValidatePortsAndCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyReserveCannotMatchGeneratedDirect(t *testing.T) {
+	raw := strings.Replace(fixture, `,{"tag":"direct","protocol":"freedom"}`, "", 1)
+	raw = strings.Replace(raw, `"rules":[`, `"balancers":[{"tag":"auto","selector":["node","porttide"]}],"rules":[`, 1)
+	ps, err := ParseProfiles("s", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps[0].Supported {
+		t.Fatal("selector can include generated DNS direct outbound")
+	}
+}
+
+func TestBalancerCandidatesAndFailurePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		selectors, fallback string
+		supported           bool
+	}{
+		{`"node","reserve","lastres"`, "node-a", true},
+		{`"node"`, "deny", true},
+		{`"missing"`, "node-a", false},
+		{`"node","direct"`, "node-a", false},
+		{`"node","deny"`, "node-a", false},
+		{`"node",""`, "node-a", false},
+		{`"node"`, "missing", false},
+		{`"node"`, "direct", false},
+	} {
+		raw := strings.Replace(fixture, `"outbounds":[`, `"outbounds":[{"tag":"deny","protocol":"blackhole"},`, 1)
+		raw = strings.Replace(raw, `"rules":[`, `"balancers":[{"tag":"auto","selector":[`+tc.selectors+`],"fallbackTag":"`+tc.fallback+`"}],"rules":[`, 1)
+		raw = strings.Replace(raw, `"outboundTag":"node-a"`, `"balancerTag":"auto"`, 1)
+		profiles, err := ParseProfiles("s", []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := profiles[0]
+		if p.Supported != tc.supported {
+			t.Errorf("%+v: supported=%v (%s)", tc, p.Supported, p.Reason)
+		}
+		if p.Supported {
+			cfg, err := CompileProfile(p, Defaults().Proxy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, _ := object(cfg)
+			r := obj(m["routing"])
+			b := obj(list(r["balancers"])[0])
+			if str(b["fallbackTag"]) != tc.fallback || str(obj(list(r["rules"])[0])["balancerTag"]) != "auto" {
+				t.Fatal("balancer route was changed")
+			}
+		}
+	}
+}

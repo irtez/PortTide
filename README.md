@@ -23,7 +23,7 @@ The default is a mixed port with password authentication. A separate HTTP port i
 
 Application settings separate **start at Windows logon**, **connect on app launch** (default on), and **launch in background** (default on). Installer login startup is offered enabled; a portable instance requires opting in through settings. Explicit shortcuts and the tray Open command always open the panel. First interactive launch without subscriptions opens setup. Launching again hands off to the existing instance.
 
-Closing the browser leaves the proxy running. Stop affects only the current session; the next normal launch reconnects when enabled. Quit from the tray or Application settings stops both PortTide and its owned core. Startup uses the last supported profile, then the first supported profile in the same source, then source order. Provider names are never special-cased. Connection errors do not select another country. Startup uses the cached config before background refresh.
+Closing the browser leaves the proxy running. Stop affects only the current session; the next normal launch reconnects when enabled. Quit from the tray or Application settings stops both PortTide and its owned core. Startup tries the last selection, including its saved working copy if needed, before looking for another supported profile in the same source and then in source order. Provider names are never special-cased. Connection errors do not select another country. Startup uses the cached config before background refresh.
 
 ## Application updates
 
@@ -35,13 +35,15 @@ The same installer can upgrade an existing installation manually. When migrating
 
 ## Checks
 
+**Проверить все** runs only on request. Search and filter first to check just the visible supported profiles. Up to eight temporary Xray processes in parallel each have three seconds including startup for one HTTPS request to gstatic. A 204 response shows the request time including the handshake. “Нет ответа” means the expected response did not arrive, which can also happen if the test destination is blocked. “Ошибка” indicates a local setup failure. Sort by clicking the delay heading, filter for reachable profiles or cancel the run. Results survive tab reloads until the app exits or the corresponding configuration changes.
+
 - HTTPS delay: a warmup request followed by seven samples over reusable connections, with median, range and variation of successful samples. This is application-layer latency, not ICMP ping.
 - Throughput: four parallel adaptive transfers per direction, a separate warmup (up to 3 seconds of requests), then up to 20 seconds of measurement. Each request is capped at 4 MiB; all warmup/measurement payload is capped at 1 GiB per direction. Warmup is excluded, uploads require successful server acknowledgement, and early limits/failures are reported. This is measured application goodput to Cloudflare, not a guarantee of maximum line capacity.
 - Geography: Cloudflare and ipify observe their exit IPs. ipwho.is and ipapi.co are queried explicitly for each observed IP. Conflicting results remain separate. Service failures/rate limits are shown rather than guessed.
 
 Diagnostics open in a side drawer without moving the profile list. Country flags are bundled SVGs and subscription notices/usage appear below the Profiles heading.
 
-Each diagnostic uses its own temporary Xray process/port. It never switches the production profile. Only one diagnostic runs at a time. Checks share the computer's physical bandwidth and use normal OS routing to reach proxy servers. Results currently last for the application session.
+Each profile is checked through an isolated temporary Xray process and port. One batch or one detailed diagnostic can run at a time, without switching the production profile. Checks share the computer's physical bandwidth and use normal OS routing to reach proxy servers. Results currently last for the application session.
 
 ## Data and configuration
 
@@ -55,9 +57,9 @@ CLI options: `--data-dir PATH`, `--listen 127.0.0.1:PORT`, `--core PATH`, `--ope
 
 Supports a single Xray configuration object or an array of configurations, up to 4 MiB / 512 entries. The catalog reports unsupported protocol/configuration shapes. Xray validates a configuration again before activation. Encrypted subscriptions, URI/base64 subscriptions, Clash YAML and sing-box JSON are not supported yet.
 
-PortTide replaces provider listener/API/log settings and applies a proxy-only user-traffic route. Supported proxy transports, relay settings and balancers are preserved; provider per-site DIRECT/REJECT rules are not imported. Direct bootstrap DNS rules are restricted to internal DNS traffic. Direct balancer fallback and disabled TLS verification are rejected. Server-side routing performed by the VPN provider is outside the client's control.
+PortTide replaces provider listener/API/log settings and applies a proxy-only user-traffic route. Supported proxy transports, relay settings and balancers are preserved; provider per-site DIRECT/REJECT rules are not imported. Direct bootstrap DNS rules are restricted to internal DNS traffic. A balancer can have empty reserve pools if its combined selectors still match proxies only. Blocking fallback (blackhole) is allowed. Direct fallback and disabled TLS verification are rejected. Server-side routing performed by the VPN provider is outside the client's control.
 
-A failed download or invalid update keeps the cached profiles. When an active profile disappears or becomes unsupported, refresh is refused until it is stopped. Changes to an active profile restart only PortTide's Xray process and may interrupt its existing connections. If startup fails, PortTide attempts to restore the previous runtime. A running process means its listener is ready, not that the remote server was verified.
+A failed download or invalid subscription keeps the cached profiles. A valid list is saved even if the selected profile disappears, becomes unsupported or cannot start. PortTide keeps the last configuration that started in the private cache, shows a warning while using it and can restore it after restarting. A successful refresh with a usable replacement or a manual change clears that copy. Changes to an active profile restart only PortTide's Xray process and may interrupt its existing connections. If startup fails, PortTide attempts to restore the previous runtime. A running process means its listener is ready, not that the remote server was verified.
 
 ## External routing example
 
