@@ -276,6 +276,20 @@ function delayFor(p) {
   if (median) return { status: "ok", ms: median.value, at: detail.at, detailed: true };
   return null;
 }
+const relativeTime = new Intl.RelativeTimeFormat("ru", { numeric: "always" });
+function localDay(d) {
+  // Compare calendar dates without assuming a local day lasts exactly 24 hours.
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+}
+function checkTimeLabel(at, now) {
+  const minutes = Math.floor((now - at) / 60000);
+  if (minutes < 1) return "только что";
+  if (minutes < 60) return minutes + " мин назад";
+  const days = localDay(now) - localDay(at);
+  if (days === 1) return "вчера";
+  if (days > 1) return relativeTime.format(-days, "day");
+  return relativeTime.format(-Math.floor(minutes / 60), "hour");
+}
 function displayDelay(cell, delay) {
   if (!delay) return;
   if (delay.status === "pending") {
@@ -287,19 +301,23 @@ function displayDelay(cell, delay) {
     cell.textContent = num(delay.ms, 0) + " мс";
     cell.classList.add(delay.ms < 150 ? "fast" : delay.ms < 350 ? "medium" : "slow");
     cell.title = (delay.detailed ? "Медиана HTTPS" : "Быстрая проверка HTTPS") + " · " + date(delay.at);
-    return;
-  }
-  cell.classList.add("failed");
-  if (delay.status === "error") {
+  } else if (delay.status === "error") {
+    cell.classList.add("failed");
     cell.textContent = "Ошибка";
     cell.title = "Не удалось запустить проверку · " + date(delay.at);
-    return;
+  } else {
+    cell.classList.add("failed");
+    const cross = text("span", "❌", "no-response");
+    cross.setAttribute("role", "img");
+    cross.setAttribute("aria-label", "Нет ответа");
+    cell.replaceChildren(cross);
+    cell.title = "Нет ответа · " + date(delay.at);
   }
-  const cross = text("span", "❌", "no-response");
-  cross.setAttribute("role", "img");
-  cross.setAttribute("aria-label", "Нет ответа");
-  cell.replaceChildren(cross);
-  cell.title = "Нет ответа · " + date(delay.at);
+  const at = new Date(delay.at);
+  const stamp = text("time", checkTimeLabel(at, new Date()), "check-time");
+  stamp.dateTime = delay.at;
+  stamp.setAttribute("aria-label", "Время проверки " + date(delay.at));
+  cell.append(stamp);
 }
 function matchingProfiles() {
   const query = $("search").value.toLocaleLowerCase(),
@@ -815,6 +833,17 @@ $("shutdown").onclick = () => {
 };
 refresh().then(() => { if (location.hash === "#settings") appSettingsDialog(); });
 window.addEventListener("hashchange", () => { if (location.hash === "#settings") appSettingsDialog(); });
+// Refresh labels in place without rerendering rows or starting a new probe.
+function updateCheckTimes() {
+  if (document.hidden) return;
+  const now = new Date();
+  for (const stamp of document.querySelectorAll(".check-time")) {
+    const label = checkTimeLabel(new Date(stamp.dateTime), now);
+    if (stamp.textContent !== label) stamp.textContent = label;
+  }
+}
+document.addEventListener("visibilitychange", updateCheckTimes);
+setInterval(updateCheckTimes, 10000);
 setInterval(refresh, 2000);
 setInterval(() => {
   if (state?.job.kind === "quick" && state.job.running) refresh();
